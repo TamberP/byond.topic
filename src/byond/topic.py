@@ -12,6 +12,18 @@ MALF_PACKET_ID = b'\x08'
 def export(address, port, args):
     send(address, port, urllib.parse.urlencode(args))
 
+def _recv_bytes(sock, size):
+    """Read up to size bytes, stopping early only when the peer closes."""
+    if size < 0:
+        raise ValueError('Invalid response length')
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
 def send(address, port, query):
     """Send a Topic() packet to the specified server. Returns the response from the server.
 
@@ -41,10 +53,12 @@ def send(address, port, query):
         raise Exception('query string too big, max packet size exceeded.')
     packet = struct.pack('>xcH5x', TOPIC_PACKET_ID, packetSize) + bytes(queryString, encoding='utf8') + b'\x00'
 
-    sock = socket.create_connection((address, port))
-    sock.settimeout(10)
-    sock.send(packet)
+    with socket.create_connection((address, port)) as sock:
+        sock.settimeout(10)
+        sock.sendall(packet)
+        return _read_response(sock)
 
+def _read_response(sock):
     # Response has a 5-byte header, which has a length attribute inside it to
     # tell us how big the response actually is. (Allegedly)
     # - > big endian
@@ -53,10 +67,9 @@ def send(address, port, query):
     # - H uint16_t response size
     # - c response type (string/float)
 
-    recv_header = sock.recv(5)
+    recv_header = _recv_bytes(sock, 5)
     recvPacketId, content_len, response_type = struct.unpack('>xcHc', recv_header)
     if(recvPacketId != TOPIC_PACKET_ID):
-        sock.close()
         if(recvPacketId == MALF_PACKET_ID):
             # Whatever you did, the server didn't like it.
             raise Exception('Bad request')
@@ -70,11 +83,10 @@ def send(address, port, query):
     if(response_type == TOPIC_RESPONSE_FLOAT):
         content_len -= 1
 
-    response = sock.recv(content_len)
+    response = _recv_bytes(sock, content_len)
     if(len(response) < content_len):
         warnings.warn('Possible truncated response: (' + str(len(response)) + 'of' + str(content_len) + ')')
 
-    sock.close()
     if(response_type == TOPIC_RESPONSE_STRING):
         data = urllib.parse.parse_qs(str(response, encoding='utf8'), keep_blank_values=True)
 
